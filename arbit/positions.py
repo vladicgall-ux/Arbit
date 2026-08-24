@@ -21,7 +21,8 @@ class OpenPosition:
     token_symbol: str
     token_mint: str
     token_amount_units: int  # сколько токена (в минимальных единицах) куплено и ещё не продано
-    cost_usdc: float  # сколько реально потрачено USDC на покупку
+    cost_quote: float  # сколько реально потрачено базовой валюты (SOL/USDC) на покупку
+    quote_symbol: str  # символ базовой валюты на момент открытия позиции (SOL/USDC)
     buy_dex: str
     opened_at: float
 

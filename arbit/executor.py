@@ -11,6 +11,9 @@
   минус, бот НЕ продаёт, а сохраняет позицию и пробует закрыть её на
   следующих циклах сканирования, когда снова появится профit.
 
+Базовая валюта сделки (SOL или USDC) передаётся параметром quote_token —
+никаких валют внутри модуля не захардкожено.
+
 В DRY_RUN-режиме никакие транзакции не отправляются — функции возвращают
 {"status": "dry_run", ...} с тем, что бот бы сделал.
 """
@@ -28,7 +31,7 @@ from .models import ArbOpportunity
 from .positions import OpenPosition, PositionStore
 from .rugcheck import run_rug_check
 from .solana_rpc import SolanaRpcClient
-from .tokens import QUOTE_TOKEN, TokenConfig
+from .tokens import TokenConfig
 from .wallet import WalletStore
 
 log = logging.getLogger(__name__)
@@ -59,8 +62,9 @@ async def execute_opportunity(
     position_store: PositionStore,
     chat_id: int,
     token: TokenConfig,
+    quote_token: TokenConfig,
     opportunity: ArbOpportunity,
-    order_size_usdc: float,
+    order_size_quote: float,
     min_net_profit_pct: float,
     max_price_impact_pct: float,
     dry_run: bool,
@@ -68,16 +72,16 @@ async def execute_opportunity(
     keypair = wallet_store.get_keypair(chat_id)
     owner_pubkey = str(keypair.pubkey())
 
-    rug_amount = int(order_size_usdc * 10**QUOTE_TOKEN.decimals)
+    rug_amount = int(order_size_quote * 10**quote_token.decimals)
     rug_result = await run_rug_check(
-        rpc, jupiter, token.mint, QUOTE_TOKEN.mint, rug_amount,
+        rpc, jupiter, token.mint, quote_token.mint, rug_amount,
         max_price_impact_pct=max_price_impact_pct,
     )
     if not rug_result.passed:
         return {"status": "skipped", "reason": "rug_check", "details": rug_result.reasons}
 
-    quote_amount_units = int(order_size_usdc * 10**QUOTE_TOKEN.decimals)
-    buy_quote = await jupiter.get_quote(QUOTE_TOKEN.mint, token.mint, quote_amount_units, dexes=opportunity.buy_dex)
+    quote_amount_units = int(order_size_quote * 10**quote_token.decimals)
+    buy_quote = await jupiter.get_quote(quote_token.mint, token.mint, quote_amount_units, dexes=opportunity.buy_dex)
     if not buy_quote:
         return {"status": "skipped", "reason": "no_buy_route"}
 
@@ -90,7 +94,7 @@ async def execute_opportunity(
             "status": "dry_run",
             "would_buy_on": opportunity.buy_dex,
             "would_sell_on": opportunity.sell_dex,
-            "order_size_usdc": order_size_usdc,
+            "order_size_quote": order_size_quote,
             "estimated_profit_pct": opportunity.profit_pct,
         }
 
@@ -106,7 +110,7 @@ async def execute_opportunity(
     if token_received <= 0:
         raise ExecutionError(f"Покупка {buy_signature} подтвердилась, но токены на балансе не появились")
 
-    actual_cost_usdc = order_size_usdc
+    actual_cost_quote = order_size_quote
 
     def _hold_position(reason: str, extra: dict) -> dict:
         position_store.add(
@@ -115,20 +119,21 @@ async def execute_opportunity(
                 token_symbol=token.symbol,
                 token_mint=token.mint,
                 token_amount_units=token_received,
-                cost_usdc=actual_cost_usdc,
+                cost_quote=actual_cost_quote,
+                quote_symbol=quote_token.symbol,
                 buy_dex=opportunity.buy_dex,
                 opened_at=time.time(),
             ),
         )
         return {"status": "bought_only", "reason": reason, "buy_signature": buy_signature, **extra}
 
-    sell_quote = await jupiter.get_quote(token.mint, QUOTE_TOKEN.mint, token_received, dexes=opportunity.sell_dex)
+    sell_quote = await jupiter.get_quote(token.mint, quote_token.mint, token_received, dexes=opportunity.sell_dex)
     if not sell_quote:
         return _hold_position("no_sell_route", {})
 
     sell_impact = abs(float(sell_quote.get("priceImpactPct", 0))) * 100
-    expected_usdc_out = int(sell_quote["outAmount"]) / 10**QUOTE_TOKEN.decimals
-    net_profit_pct = (expected_usdc_out - actual_cost_usdc) / actual_cost_usdc * 100
+    expected_quote_out = int(sell_quote["outAmount"]) / 10**quote_token.decimals
+    net_profit_pct = (expected_quote_out - actual_cost_quote) / actual_cost_quote * 100
 
     if sell_impact > max_price_impact_pct or net_profit_pct < min_net_profit_pct:
         return _hold_position("sell_not_profitable_yet", {"would_be_profit_pct": net_profit_pct})
@@ -145,7 +150,7 @@ async def execute_opportunity(
         "buy_signature": buy_signature,
         "sell_signature": sell_signature,
         "net_profit_pct": net_profit_pct,
-        "net_profit_usdc": expected_usdc_out - actual_cost_usdc,
+        "net_profit_quote": expected_quote_out - actual_cost_quote,
     }
 
 
@@ -157,6 +162,7 @@ async def try_close_position(
     position_store: PositionStore,
     chat_id: int,
     token: TokenConfig,
+    quote_token: TokenConfig,
     dexes: list[str],
     min_net_profit_pct: float,
     max_price_impact_pct: float,
@@ -171,18 +177,18 @@ async def try_close_position(
 
     best: tuple[str, float, dict] | None = None
     for dex in dexes:
-        quote = await jupiter.get_quote(token.mint, QUOTE_TOKEN.mint, position.token_amount_units, dexes=dex)
+        quote = await jupiter.get_quote(token.mint, quote_token.mint, position.token_amount_units, dexes=dex)
         if not quote:
             continue
-        out_usdc = int(quote["outAmount"]) / 10**QUOTE_TOKEN.decimals
-        if best is None or out_usdc > best[1]:
-            best = (dex, out_usdc, quote)
+        out_quote = int(quote["outAmount"]) / 10**quote_token.decimals
+        if best is None or out_quote > best[1]:
+            best = (dex, out_quote, quote)
 
     if best is None:
         return None
 
-    sell_dex, expected_usdc_out, sell_quote = best
-    net_profit_pct = (expected_usdc_out - position.cost_usdc) / position.cost_usdc * 100
+    sell_dex, expected_quote_out, sell_quote = best
+    net_profit_pct = (expected_quote_out - position.cost_quote) / position.cost_quote * 100
     sell_impact = abs(float(sell_quote.get("priceImpactPct", 0))) * 100
 
     if sell_impact > max_price_impact_pct or net_profit_pct < min_net_profit_pct:
@@ -203,5 +209,5 @@ async def try_close_position(
         "sell_dex": sell_dex,
         "sell_signature": sell_signature,
         "net_profit_pct": net_profit_pct,
-        "net_profit_usdc": expected_usdc_out - position.cost_usdc,
+        "net_profit_quote": expected_quote_out - position.cost_quote,
     }

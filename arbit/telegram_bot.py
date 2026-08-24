@@ -5,7 +5,7 @@ import logging
 import time
 from pathlib import Path
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -17,6 +17,34 @@ from .wallet import WalletError, WalletStore
 log = logging.getLogger(__name__)
 
 CONFIRM_WORD = "ПОДТВЕРЖДАЮ"
+
+BTN_SUBSCRIBE = "🔔 Подписаться"
+BTN_UNSUBSCRIBE = "🔕 Отписаться"
+BTN_STATUS = "📊 Статус"
+BTN_BALANCE = "💰 Баланс"
+BTN_WALLET = "👛 Кошелёк"
+BTN_POSITIONS = "📈 Позиции"
+BTN_AUTOTRADE = "🤖 Автотрейд"
+BTN_HELP = "❓ Помощь"
+
+
+def _main_keyboard(is_owner: bool, subscribed: bool, autotrade_on: bool) -> ReplyKeyboardMarkup:
+    rows = [[BTN_UNSUBSCRIBE if subscribed else BTN_SUBSCRIBE, BTN_STATUS]]
+    if is_owner:
+        rows.append([BTN_BALANCE, BTN_WALLET])
+        autotrade_label = f"{BTN_AUTOTRADE}: {'вкл ✅' if autotrade_on else 'выкл'}"
+        rows.append([BTN_POSITIONS, autotrade_label])
+    rows.append([BTN_HELP])
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+
+
+def _keyboard_for(update: Update, context: ContextTypes.DEFAULT_TYPE) -> ReplyKeyboardMarkup:
+    settings: Settings = context.bot_data["settings"]
+    subscribers: SubscriberStore = context.bot_data["subscribers"]
+    is_owner = _is_owner(update, settings)
+    subscribed = update.effective_chat.id in subscribers.all()
+    autotrade_on = context.bot_data.get("autotrade_enabled", settings.autotrade_default)
+    return _main_keyboard(is_owner, subscribed, autotrade_on)
 
 
 class SubscriberStore:
@@ -56,11 +84,11 @@ class SubscriberStore:
         return set(self._ids)
 
 
-def format_signal(op: ArbOpportunity) -> str:
+def format_signal(op: ArbOpportunity, quote_symbol: str) -> str:
     return (
-        f"🚨 <b>Арбитраж {op.token_symbol}/USDC</b>\n\n"
-        f"Купить на <b>{op.buy_dex}</b>: {op.buy_price:.6f} USDC\n"
-        f"Продать на <b>{op.sell_dex}</b>: {op.sell_price:.6f} USDC\n"
+        f"🚨 <b>Арбитраж {op.token_symbol}/{quote_symbol}</b>\n\n"
+        f"Купить на <b>{op.buy_dex}</b>: {op.buy_price:.6f} {quote_symbol}\n"
+        f"Продать на <b>{op.sell_dex}</b>: {op.sell_price:.6f} {quote_symbol}\n"
         f"Разница: <b>{op.profit_pct:.2f}%</b>\n\n"
         "⚠️ Расчёт без учёта комиссий сети и реального проскальзывания при исполнении. "
         "Не является финансовым советом."
@@ -83,13 +111,16 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "\nЧтобы получить доступ к торговле (/wallet, /autotrade), впишите этот chat_id "
             "в OWNER_CHAT_ID в .env и перезапустите бота — торговые команды доступны только владельцу."
         )
-    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=_keyboard_for(update, context))
 
 
 async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     store: SubscriberStore = context.bot_data["subscribers"]
     removed = store.remove(update.effective_chat.id)
-    await update.message.reply_text("Подписка отменена." if removed else "Вы не были подписаны.")
+    await update.message.reply_text(
+        "Подписка отменена." if removed else "Вы не были подписаны.",
+        reply_markup=_keyboard_for(update, context),
+    )
 
 
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -100,7 +131,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"Порог сигнала: {settings.min_profit_pct}%\n"
         f"Интервал проверки: {settings.poll_interval_seconds} сек\n"
         f"DEX: {', '.join(settings.dexes)}\n"
-        f"Условный объём сделки: ${settings.trade_amount_usd}\n"
+        f"Условный объём сделки: {settings.trade_amount_quote} {settings.quote_token.symbol}\n"
         f"Токенов отслеживается: {scan_state.get('token_count', '—')}\n"
         f"Последняя проверка: {scan_state.get('last_scan', 'ещё не было')}\n"
         f"Сигналов за последний проход: {scan_state.get('last_found', 0)}\n"
@@ -112,7 +143,8 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             f"\n\nТорговля: {'настроена' if scan_state.get('trading_enabled') else 'не активна (нет кошелька или настроек)'}\n"
             f"Режим: {'DRY RUN (без реальных денег)' if settings.dry_run else 'РЕАЛЬНЫЕ СДЕЛКИ'}\n"
             f"Автотрейд: {'включён' if autotrade else 'выключен (сигналы с подтверждением)'}\n"
-            f"Размер ордера: {settings.order_size_pct:.0f}% от баланса USDC\n"
+            f"Базовая валюта сделок: {settings.quote_token.symbol}\n"
+            f"Размер ордера: {settings.order_size_pct:.0f}% от баланса {settings.quote_token.symbol}\n"
             f"Мин. чистый профит на исполнение: {settings.min_net_profit_pct}%"
         )
     await update.message.reply_text(text)
@@ -185,6 +217,38 @@ async def cmd_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
 
 
+async def _send_balance(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from .solana_rpc import SolanaRpcError
+    from .tokens import SOL_TOKEN, USDC_TOKEN
+
+    settings: Settings = context.bot_data["settings"]
+    rpc = context.bot_data.get("rpc_for_commands")
+    store = _wallet_store(context)
+    if rpc is None or store is None:
+        await context.bot.send_message(chat_id, "Торговля не настроена.")
+        return
+
+    pubkey = store.get_pubkey(chat_id)
+    if pubkey is None:
+        await context.bot.send_message(chat_id, "Кошелёк не подключён. Используйте /wallet.")
+        return
+
+    try:
+        sol_lamports = await rpc.get_sol_balance_lamports(pubkey)
+        usdc_units = await rpc.get_token_balance_units(pubkey, USDC_TOKEN.mint)
+    except SolanaRpcError as exc:
+        await context.bot.send_message(chat_id, f"Не удалось получить баланс: {exc}")
+        return
+
+    mark = " ← торговая валюта" if settings.quote_token.symbol == SOL_TOKEN.symbol else ""
+    mark_usdc = " ← торговая валюта" if settings.quote_token.symbol == USDC_TOKEN.symbol else ""
+    await context.bot.send_message(
+        chat_id,
+        f"SOL: {sol_lamports / 10**SOL_TOKEN.decimals:.4f}{mark}\n"
+        f"USDC: {usdc_units / 10**USDC_TOKEN.decimals:.2f}{mark_usdc}",
+    )
+
+
 async def on_wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     settings: Settings = context.bot_data["settings"]
@@ -206,13 +270,17 @@ async def on_wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             return
         pubkey, secret = store.create_wallet(chat_id)
         await query.answer()
+        quote_symbol = settings.quote_token.symbol
+        fund_note = (
+            "Переведите на этот адрес немного SOL (на комиссии сети и на торговый капитал), "
+            if quote_symbol == "SOL"
+            else f"Переведите на этот адрес немного SOL (на комиссии сети) и {quote_symbol} (на торговый капитал), "
+        )
         await context.bot.send_message(
             chat_id,
             f"Кошелёк создан: <code>{pubkey}</code>\n\n"
             f"Приватный ключ (сохраните в надёжном месте, это единственный раз, когда бот его покажет):\n"
-            f"<code>{secret}</code>\n\n"
-            "Переведите на этот адрес SOL (на комиссии сети) и USDC (на торговый капитал), "
-            "затем удалите это сообщение.",
+            f"<code>{secret}</code>\n\n" + fund_note + "затем удалите это сообщение.",
             parse_mode=ParseMode.HTML,
         )
         return
@@ -229,25 +297,8 @@ async def on_wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     if action == "balance":
-        rpc = context.bot_data.get("rpc_for_commands")
         await query.answer()
-        if rpc is None:
-            await context.bot.send_message(chat_id, "RPC недоступен, попробуйте позже.")
-            return
-        pubkey = store.get_pubkey(chat_id)
-        from .solana_rpc import SolanaRpcError
-        from .tokens import QUOTE_TOKEN
-
-        try:
-            sol_lamports = await rpc.get_sol_balance_lamports(pubkey)
-            usdc_units = await rpc.get_token_balance_units(pubkey, QUOTE_TOKEN.mint)
-        except SolanaRpcError as exc:
-            await context.bot.send_message(chat_id, f"Не удалось получить баланс: {exc}")
-            return
-        await context.bot.send_message(
-            chat_id,
-            f"SOL: {sol_lamports / 1_000_000_000:.4f}\nUSDC: {usdc_units / 10**QUOTE_TOKEN.decimals:.2f}",
-        )
+        await _send_balance(chat_id, context)
         return
 
     if action == "export":
@@ -273,6 +324,29 @@ async def on_wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await query.answer()
 
 
+async def _autotrade_turn_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.bot_data["autotrade_enabled"] = False
+    await update.message.reply_text(
+        "Автотрейд выключен. Сигналы будут приходить с кнопками подтверждения.",
+        reply_markup=_keyboard_for(update, context),
+    )
+
+
+async def _autotrade_request_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    settings: Settings = context.bot_data["settings"]
+    context.user_data["awaiting"] = "autotrade_confirm"
+    dry_run_note = (
+        " Сейчас включён DRY_RUN — реальные сделки всё равно не будут отправляться."
+        if settings.dry_run
+        else " DRY_RUN выключен — сделки будут реальными, с реальными деньгами."
+    )
+    await update.message.reply_text(
+        "Бот начнёт покупать и продавать без вашего подтверждения на каждый сигнал "
+        f"(ордер {settings.order_size_pct:.0f}% от баланса {settings.quote_token.symbol})." + dry_run_note +
+        f"\nНаберите {CONFIRM_WORD}, чтобы включить.",
+    )
+
+
 async def cmd_autotrade(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     settings: Settings = context.bot_data["settings"]
     if not _is_owner(update, settings):
@@ -290,21 +364,22 @@ async def cmd_autotrade(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     value = args[0].lower()
     if value == "off":
-        context.bot_data["autotrade_enabled"] = False
-        await update.message.reply_text("Автотрейд выключен. Сигналы будут приходить с кнопками подтверждения.")
+        await _autotrade_turn_off(update, context)
         return
-
     if value == "on":
-        context.user_data["awaiting"] = "autotrade_confirm"
-        dry_run_note = " Сейчас включён DRY_RUN — реальные сделки всё равно не будут отправляться." if settings.dry_run else " DRY_RUN выключен — сделки будут реальными, с реальными деньгами."
-        await update.message.reply_text(
-            "Бот начнёт покупать и продавать без вашего подтверждения на каждый сигнал "
-            f"(ордер {settings.order_size_pct:.0f}% от баланса USDC)." + dry_run_note +
-            f"\nНаберите {CONFIRM_WORD}, чтобы включить.",
-        )
+        await _autotrade_request_on(update, context)
         return
 
     await update.message.reply_text("Использование: /autotrade on или /autotrade off")
+
+
+async def on_autotrade_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    settings: Settings = context.bot_data["settings"]
+    current = context.bot_data.get("autotrade_enabled", settings.autotrade_default)
+    if current:
+        await _autotrade_turn_off(update, context)
+    else:
+        await _autotrade_request_on(update, context)
 
 
 async def cmd_positions(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -326,17 +401,20 @@ async def cmd_positions(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     lines = ["Открытые позиции (куплено, ждём профита на продаже):"]
     for symbol, pos in positions.items():
         age_min = (time.time() - pos.opened_at) / 60
-        lines.append(f"• {symbol}: куплено на {pos.cost_usdc:.2f} USDC на {pos.buy_dex}, {age_min:.0f} мин назад")
+        lines.append(
+            f"• {symbol}: куплено на {pos.cost_quote:.4f} {pos.quote_symbol} на {pos.buy_dex}, "
+            f"{age_min:.0f} мин назад"
+        )
     await update.message.reply_text("\n".join(lines))
 
 
 async def on_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     settings: Settings = context.bot_data["settings"]
-    if not _is_owner(update, settings):
-        return
+    is_owner = _is_owner(update, settings)
+    awaiting = context.user_data.get("awaiting") if is_owner else None
 
-    awaiting = context.user_data.get("awaiting")
     if not awaiting:
+        await _dispatch_menu_button(update, context)
         return
 
     chat_id = update.effective_chat.id
@@ -384,7 +462,40 @@ async def on_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if awaiting == "autotrade_confirm":
         context.bot_data["autotrade_enabled"] = True
-        await update.message.reply_text("Автотрейд включён.")
+        await update.message.reply_text("Автотрейд включён.", reply_markup=_keyboard_for(update, context))
+        return
+
+
+async def _dispatch_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = (update.message.text or "").strip()
+    settings: Settings = context.bot_data["settings"]
+    is_owner = _is_owner(update, settings)
+
+    if text in (BTN_SUBSCRIBE, BTN_UNSUBSCRIBE):
+        if text == BTN_SUBSCRIBE:
+            await cmd_start(update, context)
+        else:
+            await cmd_stop(update, context)
+        return
+    if text == BTN_STATUS:
+        await cmd_status(update, context)
+        return
+    if text == BTN_HELP:
+        await cmd_help(update, context)
+        return
+    if not is_owner:
+        return
+    if text == BTN_BALANCE:
+        await _send_balance(update.effective_chat.id, context)
+        return
+    if text == BTN_WALLET:
+        await cmd_wallet(update, context)
+        return
+    if text == BTN_POSITIONS:
+        await cmd_positions(update, context)
+        return
+    if text.startswith(BTN_AUTOTRADE):
+        await on_autotrade_button(update, context)
         return
 
 
@@ -429,8 +540,9 @@ async def on_trade_signal_callback(update: Update, context: ContextTypes.DEFAULT
             position_store=position_store,
             chat_id=update.effective_chat.id,
             token=entry["token"],
+            quote_token=settings.quote_token,
             opportunity=entry["opportunity"],
-            order_size_usdc=entry["order_size_usdc"],
+            order_size_quote=entry["order_size_quote"],
             min_net_profit_pct=settings.min_net_profit_pct,
             max_price_impact_pct=settings.max_price_impact_pct,
             dry_run=settings.dry_run,
@@ -443,7 +555,9 @@ async def on_trade_signal_callback(update: Update, context: ContextTypes.DEFAULT
     from .scanner import _format_execution_result
 
     await context.bot.send_message(
-        update.effective_chat.id, _format_execution_result(entry["token"], result), parse_mode=ParseMode.HTML
+        update.effective_chat.id,
+        _format_execution_result(entry["token"], result, settings.quote_token.symbol),
+        parse_mode=ParseMode.HTML,
     )
 
 

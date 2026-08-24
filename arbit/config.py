@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
+from .tokens import QUOTE_TOKENS, TokenConfig
+
 load_dotenv()
 
 
@@ -21,7 +23,8 @@ class Settings:
     admin_chat_id: str | None
     min_profit_pct: float
     poll_interval_seconds: int
-    trade_amount_usd: float
+    quote_token: TokenConfig
+    trade_amount_quote: float
     slippage_bps: int
     dexes: list[str]
     token_symbols: list[str] | None
@@ -65,12 +68,23 @@ def load_settings() -> Settings:
     owner_chat_id_raw = os.getenv("OWNER_CHAT_ID")
     owner_chat_id = int(owner_chat_id_raw) if owner_chat_id_raw else None
 
+    quote_symbol = os.getenv("QUOTE_TOKEN_SYMBOL", "SOL").strip().upper()
+    if quote_symbol not in QUOTE_TOKENS:
+        raise RuntimeError(
+            f"QUOTE_TOKEN_SYMBOL={quote_symbol} не поддерживается. Доступно: {', '.join(QUOTE_TOKENS)}"
+        )
+    quote_token = QUOTE_TOKENS[quote_symbol]
+    # Разумный размер ордера "по умолчанию" сильно различается для SOL и USDC —
+    # берём подходящий дефолт под выбранную валюту, если пользователь не задал свой.
+    default_trade_amount = "2" if quote_symbol == "SOL" else "500"
+
     return Settings(
         telegram_token=token,
         admin_chat_id=os.getenv("TELEGRAM_ADMIN_CHAT_ID"),
         min_profit_pct=float(os.getenv("MIN_PROFIT_PERCENT", "10")),
         poll_interval_seconds=int(os.getenv("POLL_INTERVAL_SECONDS", "30")),
-        trade_amount_usd=float(os.getenv("TRADE_AMOUNT_USD", "500")),
+        quote_token=quote_token,
+        trade_amount_quote=float(os.getenv("TRADE_AMOUNT_QUOTE", default_trade_amount)),
         slippage_bps=int(os.getenv("SLIPPAGE_BPS", "50")),
         dexes=dexes,
         token_symbols=token_symbols,

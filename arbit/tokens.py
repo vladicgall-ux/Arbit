@@ -1,8 +1,10 @@
 """Список токенов Solana, которые бот умеет отслеживать, и их mint-адреса.
 
-Цены считаются в паре к USDC. Значения decimals соответствуют реальным
-параметрам токенов в сети Solana на момент написания — при добавлении
-новых токенов их стоит перепроверить (например, через Solana Explorer).
+Цены считаются в паре к базовой валюте сделки (по умолчанию SOL, можно
+переключить на USDC через QUOTE_TOKEN_SYMBOL в .env). Значения decimals
+соответствуют реальным параметрам токенов в сети Solana на момент
+написания — при добавлении новых токенов их стоит перепроверить
+(например, через Solana Explorer).
 """
 
 from dataclasses import dataclass
@@ -15,14 +17,27 @@ class TokenConfig:
     decimals: int
 
 
-QUOTE_TOKEN = TokenConfig(
+SOL_TOKEN = TokenConfig(
+    symbol="SOL",
+    mint="So11111111111111111111111111111111111111112",
+    decimals=9,
+)
+
+USDC_TOKEN = TokenConfig(
     symbol="USDC",
     mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     decimals=6,
 )
 
+# Валюты, которые можно выбрать в качестве базовой для сделок (QUOTE_TOKEN_SYMBOL в .env)
+QUOTE_TOKENS: dict[str, TokenConfig] = {
+    "SOL": SOL_TOKEN,
+    "USDC": USDC_TOKEN,
+}
+
 DEFAULT_TOKENS: list[TokenConfig] = [
-    TokenConfig("SOL", "So11111111111111111111111111111111111111112", 9),
+    SOL_TOKEN,
+    USDC_TOKEN,
     TokenConfig("JUP", "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", 6),
     TokenConfig("BONK", "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", 5),
     TokenConfig("RAY", "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R", 6),
