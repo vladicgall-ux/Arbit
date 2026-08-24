@@ -17,6 +17,7 @@ import httpx
 log = logging.getLogger(__name__)
 
 QUOTE_URL = "https://quote-api.jup.ag/v6/quote"
+SWAP_URL = "https://quote-api.jup.ag/v6/swap"
 LABELS_URL = "https://quote-api.jup.ag/v6/program-id-to-label"
 
 
@@ -86,6 +87,28 @@ class JupiterClient:
             return data
 
         return None
+
+    async def get_swap_transaction(self, quote_response: dict, user_public_key: str) -> str | None:
+        """Строит транзакцию под конкретный quote. Возвращает base64 versioned-транзакции (неподписанную)."""
+        body = {
+            "quoteResponse": quote_response,
+            "userPublicKey": user_public_key,
+            "wrapAndUnwrapSol": True,
+            "dynamicComputeUnitLimit": True,
+            "prioritizationFeeLamports": "auto",
+        }
+        try:
+            resp = await self._client.post(SWAP_URL, json=body, timeout=self._timeout)
+        except httpx.TransportError as exc:
+            log.warning("Jupiter swap build request failed: %s", exc)
+            return None
+
+        if resp.status_code >= 400:
+            log.warning("Jupiter swap build failed: HTTP %s %s", resp.status_code, resp.text[:300])
+            return None
+
+        data = resp.json()
+        return data.get("swapTransaction")
 
     async def list_dex_labels(self) -> dict:
         """Возвращает словарь {program_id: label} для всех известных Jupiter DEX."""

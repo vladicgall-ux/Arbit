@@ -8,6 +8,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _get_bool(name: str, default: bool) -> bool:
+    val = os.getenv(name)
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass
 class Settings:
     telegram_token: str
@@ -20,6 +27,24 @@ class Settings:
     token_symbols: list[str] | None
     cooldown_seconds: int
     subscribers_file: str
+
+    # Торговля реальными деньгами
+    wallet_encryption_key: str | None
+    solana_rpc_url: str
+    owner_chat_id: int | None
+    order_size_pct: float
+    max_slippage_bps: int
+    min_net_profit_pct: float
+    max_price_impact_pct: float
+    max_top_holder_pct: float
+    autotrade_default: bool
+    dry_run: bool
+    wallets_file: str
+    positions_file: str
+
+    @property
+    def trading_configured(self) -> bool:
+        return bool(self.wallet_encryption_key) and self.owner_chat_id is not None
 
 
 def load_settings() -> Settings:
@@ -37,6 +62,9 @@ def load_settings() -> Settings:
     tokens_raw = os.getenv("TOKENS")
     token_symbols = [t.strip().upper() for t in tokens_raw.split(",") if t.strip()] if tokens_raw else None
 
+    owner_chat_id_raw = os.getenv("OWNER_CHAT_ID")
+    owner_chat_id = int(owner_chat_id_raw) if owner_chat_id_raw else None
+
     return Settings(
         telegram_token=token,
         admin_chat_id=os.getenv("TELEGRAM_ADMIN_CHAT_ID"),
@@ -48,4 +76,16 @@ def load_settings() -> Settings:
         token_symbols=token_symbols,
         cooldown_seconds=int(os.getenv("SIGNAL_COOLDOWN_SECONDS", "900")),
         subscribers_file=os.getenv("SUBSCRIBERS_FILE", "data/subscribers.json"),
+        wallet_encryption_key=os.getenv("WALLET_ENCRYPTION_KEY"),
+        solana_rpc_url=os.getenv("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com"),
+        owner_chat_id=owner_chat_id,
+        order_size_pct=float(os.getenv("ORDER_SIZE_PCT", "10")),
+        max_slippage_bps=int(os.getenv("MAX_SLIPPAGE_BPS", "100")),
+        min_net_profit_pct=float(os.getenv("MIN_NET_PROFIT_PERCENT", os.getenv("MIN_PROFIT_PERCENT", "10"))),
+        max_price_impact_pct=float(os.getenv("MAX_PRICE_IMPACT_PERCENT", "3")),
+        max_top_holder_pct=float(os.getenv("MAX_TOP_HOLDER_PERCENT", "30")),
+        autotrade_default=_get_bool("AUTOTRADE_DEFAULT", False),
+        dry_run=_get_bool("DRY_RUN", True),
+        wallets_file=os.getenv("WALLETS_FILE", "data/wallets.json"),
+        positions_file=os.getenv("POSITIONS_FILE", "data/positions.json"),
     )
