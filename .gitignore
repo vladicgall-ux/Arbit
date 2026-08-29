@@ -1,6 +1,1 @@
-__pycache__/
-*.pyc
-.env
-data/*.json
-.venv/
-venv/
+.DS_Store
